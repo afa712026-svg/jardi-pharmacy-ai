@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jardi-pharmacy-ai-v1';
+const CACHE_NAME = 'jardi-pharmacy-ai-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -26,19 +26,17 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  // Skip AI API calls from caching
+  // Skip AI API calls and cross-origin requests from caching
   if (url.origin !== location.origin) return;
 
+  // Network-first so users always get the latest version when online
   event.respondWith(
-    caches.match(req).then((cached) =>
-      cached ||
-      fetch(req)
-        .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
-          return res;
-        })
-        .catch(() => caches.match('./index.html'))
-    )
+    fetch(req)
+      .then((res) => {
+        const clone = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+        return res;
+      })
+      .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
   );
 });

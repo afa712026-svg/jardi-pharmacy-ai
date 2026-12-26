@@ -1823,12 +1823,23 @@
     function loadStorage() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return;
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed.items)) State.items = parsed.items;
-        if (parsed.settings) State.settings = { ...State.settings, ...parsed.settings };
-        if (parsed.theme) State.theme = parsed.theme;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed.items)) State.items = parsed.items;
+          if (parsed.settings) State.settings = { ...State.settings, ...parsed.settings };
+          if (parsed.theme) State.theme = parsed.theme;
+        }
       } catch {}
+      // Auto-migrate legacy localStorage entries that predated the live Cloudflare Worker URL
+      const defaultUrl = 'https://jardi-pharmacy-ai-proxy.jardi-afa712026.workers.dev';
+      if (!State.settings.cfUrl || !State.settings.cfUrl.trim() || !State.settings._migratedCfV2) {
+        if (!State.settings.cfUrl || !State.settings.cfUrl.trim()) {
+          State.settings.cfUrl = defaultUrl;
+        }
+        State.settings.cfEnabled = true;
+        State.settings._migratedCfV2 = true;
+        saveStorage();
+      }
     }
 
     /* ================= AI MULTI-PROVIDER ENGINE (NON-GOOGLE) ================= */
