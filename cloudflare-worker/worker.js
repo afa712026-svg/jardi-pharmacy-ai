@@ -119,18 +119,23 @@ async function callGroq(imageDataUrl, model, apiKey) {
 
 async function callWorkersAI(imageDataUrl, env, model) {
   if (!env.AI) throw new Error('Workers AI binding (AI) is not configured');
-  const base64 = imageDataUrl.split(',')[1];
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const aiModel = model || '@cf/meta/llama-3.2-11b-vision-instruct';
+  const aiModel = model || '@cf/mistralai/mistral-small-3.1-24b-instruct';
   const result = await env.AI.run(aiModel, {
-    prompt: SYSTEM_PROMPT + '\nحلل الصورة وأعد JSON فقط.',
-    image: [...bytes],
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'استخرج بيانات الصنف أو المجموعة من هذه الصورة كـ JSON فقط. إذا كانت الصورة فارغة أو غير واضحة أعد null في كل الحقول.' },
+          { type: 'image_url', image_url: { url: imageDataUrl } },
+        ],
+      },
+    ],
     max_tokens: 512,
+    temperature: 0.1,
   });
-  const text = result?.response || result?.description || '';
-  const parsed = extractJson(text);
+  const text = result?.response || result?.choices?.[0]?.message?.content || result;
+  const parsed = extractJson(typeof text === 'string' ? text : JSON.stringify(text));
   if (!parsed) throw new Error('Workers AI returned non-JSON');
   return { provider: 'cloudflare-ai', model: aiModel, data: parsed };
 }
