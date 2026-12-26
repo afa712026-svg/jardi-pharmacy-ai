@@ -1,0 +1,20 @@
+{
+  "name": "جَردي — الجرد الذكي للصيدليات",
+  "short_name": "جَردي AI",
+  "description": "أداة جرد ذكية وسحابية ومجانية للصيدليات بالمسح الحي الموجّه ومطابقة الإكسيل بدون جوجل أو جيمناي",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f8fafc",
+  "theme_color": "#0d9488",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
