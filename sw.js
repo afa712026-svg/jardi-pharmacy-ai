@@ -1,9 +1,13 @@
-const CACHE_NAME = 'jardi-pharmacy-ai-v2';
+const CACHE_NAME = 'jardi-pharmacy-ai-v3';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './icon.svg'
+  './icon.svg',
+  './icon-192.png',
+  './icon-512.png',
+  './icon-maskable-512.png',
+  './apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -26,10 +30,9 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  // Skip AI API calls and cross-origin requests from caching
   if (url.origin !== location.origin) return;
 
-  // Network-first so users always get the latest version when online
+  // Network-first so users always receive the latest update when online
   event.respondWith(
     fetch(req)
       .then((res) => {
