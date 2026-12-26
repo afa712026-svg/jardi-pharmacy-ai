@@ -289,7 +289,10 @@
 
     /* Grid */
     .grid { display: grid; gap: 16px; }
-    .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); }
+    .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); }
+    @media (min-width: 1200px) {
+      #view-dashboard .kpi-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    }
     .two-col { grid-template-columns: 1.25fr 0.75fr; }
     .scanner-grid { grid-template-columns: 1.35fr 0.85fr; align-items: start; }
 
@@ -587,7 +590,7 @@
     }
     .chip-info { min-width: 0; flex: 1; }
     .chip-label { font-size: 10.5px; color: var(--text-muted); font-weight: 700; line-height: 1.1; }
-    .chip-val { font-size: 12px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chip-val { font-size: 11.5px; font-weight: 800; line-height: 1.25; white-space: normal; word-break: break-word; }
 
     /* Activity Log */
     .activity-log {
@@ -2696,9 +2699,9 @@
         const shortVal = results.shortage.reduce((s, r) => s + Math.abs(r.valueDiff || 0), 0);
         const overVal = results.overstock.reduce((s, r) => s + Math.abs(r.valueDiff || 0), 0);
         document.getElementById('rec-kpi-short').textContent = results.shortage.length;
-        document.getElementById('rec-kpi-short-val').textContent = results.hasPrice ? `قيمة العجز: ${shortVal.toLocaleString('ar-EG')} ج.م` : 'أصناف أقل من الرصيد';
+        document.getElementById('rec-kpi-short-val').textContent = results.hasPrice ? `قيمة العجز: ${shortVal.toLocaleString('en-US')} ج.م` : 'أصناف أقل من الرصيد';
         document.getElementById('rec-kpi-over').textContent = results.overstock.length;
-        document.getElementById('rec-kpi-over-val').textContent = results.hasPrice ? `قيمة الزيادة: ${overVal.toLocaleString('ar-EG')} ج.م` : 'أصناف أكثر من الرصيد';
+        document.getElementById('rec-kpi-over-val').textContent = results.hasPrice ? `قيمة الزيادة: ${overVal.toLocaleString('en-US')} ج.م` : 'أصناف أكثر من الرصيد';
         document.getElementById('rec-kpi-match').textContent = results.matched.length;
         document.getElementById('rec-kpi-fuzzy').textContent = results.review.length;
 
@@ -2754,7 +2757,7 @@
                     <td class="tabular">${r.sysQty}</td>
                     <td class="tabular"><strong>${r.actQty}</strong></td>
                     <td><span class="badge ${diffCls} tabular">${sign}${r.diff}</span></td>
-                    ${res.hasPrice ? `<td class="tabular">${Math.round(r.valueDiff).toLocaleString('ar-EG')} ج.م</td>` : ''}
+                    ${res.hasPrice ? `<td class="tabular">${Math.round(r.valueDiff).toLocaleString('en-US')} ج.م</td>` : ''}
                     <td><span class="badge badge-slate">${esc(r.matchType)}${r.score && r.score < 100 ? ` (${r.score}%)` : ''}</span></td>
                   </tr>`;
                 }).join('')}
