@@ -3211,11 +3211,11 @@
         const reviewCount = items.filter(itemNeedsReview).length;
         const expCount = items.filter((x) => ['near', 'expired'].includes(expiryStatus(x.expiry))).length;
 
-        document.getElementById('kpi-skus').textContent = items.length.toLocaleString('ar-EG');
+        document.getElementById('kpi-skus').textContent = items.length.toLocaleString('en-US');
         document.getElementById('kpi-confirmed-hint').textContent = `${items.length - reviewCount} صنف مؤكد 🟢`;
-        document.getElementById('kpi-units').textContent = totalUnits.toLocaleString('ar-EG');
-        document.getElementById('kpi-review').textContent = reviewCount.toLocaleString('ar-EG');
-        document.getElementById('kpi-expiry').textContent = expCount.toLocaleString('ar-EG');
+        document.getElementById('kpi-units').textContent = totalUnits.toLocaleString('en-US');
+        document.getElementById('kpi-review').textContent = reviewCount.toLocaleString('en-US');
+        document.getElementById('kpi-expiry').textContent = expCount.toLocaleString('en-US');
         document.getElementById('kpi-expiry-hint').textContent = `خلال ${State.settings.expiryMonths} أشهر قادمة`;
 
         if (State.reconciliation) {

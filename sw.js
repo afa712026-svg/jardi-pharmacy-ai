@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jardi-pharmacy-ai-v4';
+const CACHE_NAME = 'jardi-pharmacy-ai-v5';
 const ASSETS = [
   './',
   './index.html',
