@@ -2401,8 +2401,13 @@
       extractPackSizeFallback(text) {
         if (!text) return '';
         const t = String(text);
-        const m = t.match(/(\d+(?:\.\d+)?)\s*(?:قرص(?:ا|اً)?|اقراص|أقراص|كبسول(?:ة|ات|ه)|ملل?ي?|مل|جم|جرام|غ|امبول(?:ات|ه)?|أمبول(?:ات|ة)?|شريط|شرائط|كيس|أكياس|اكياس|لبوس|فيال|tablet(?:s)?|tab(?:s)?|cap(?:s)?|capsule(?:s)?|ml|gm|g|amp(?:s)?|vial(?:s)?|sachet(?:s)?|strip(?:s)?|pcs)\b/i);
-        return m ? m[0].trim() : '';
+        const end = '(?=$|[\\s,.)\\]/\\-])';
+        const pCount = new RegExp('(\\d+(?:\\.\\d+)?)\\s*(?:قرص(?:ا|اً)?|اقراص|أقراص|كبسول(?:ة|ات|ه)|ملل?ي?|مل|امبول(?:ات|ه)?|أمبول(?:ات|ة)?|شريط|شرائط|كيس|أكياس|اكياس|لبوس|فيال|tablet(?:s)?|tab(?:s)?|cap(?:s)?|capsule(?:s)?|ml|amp(?:s)?|vial(?:s)?|sachet(?:s)?|strip(?:s)?|pcs)' + end, 'i');
+        const m1 = t.match(pCount);
+        if (m1) return m1[0].trim();
+        const pWeight = new RegExp('(\\d+(?:\\.\\d+)?)\\s*(?:جم|جرام|غ|gm)' + end, 'i');
+        const m2 = t.match(pWeight);
+        return m2 ? m2[0].trim() : '';
       },
 
       resetAccumulator() {
