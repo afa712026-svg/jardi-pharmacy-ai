@@ -2398,40 +2398,89 @@
         this.syncToInputs();
       },
 
+      extractPackSizeFallback(text) {
+        if (!text) return '';
+        const t = String(text);
+        const m = t.match(/(\d+(?:\.\d+)?)\s*(?:قرص(?:ا|اً)?|اقراص|أقراص|كبسول(?:ة|ات|ه)|ملل?ي?|مل|جم|جرام|غ|امبول(?:ات|ه)?|أمبول(?:ات|ة)?|شريط|شرائط|كيس|أكياس|اكياس|لبوس|فيال|tablet(?:s)?|tab(?:s)?|cap(?:s)?|capsule(?:s)?|ml|gm|g|amp(?:s)?|vial(?:s)?|sachet(?:s)?|strip(?:s)?|pcs)\b/i);
+        return m ? m[0].trim() : '';
+      },
+
       resetAccumulator() {
+        this.sessionId += 1;
         this.acc = {
           tradeName: '', activeIngredient: '', strength: '', dosageForm: '',
           packSize: '', expiry: '', quantity: 0, barcode: '',
-          category: 'أدوية', confidence: 0, thumb: ''
+          category: 'أدوية', shelf: document.getElementById('acc-shelf')?.value.trim() || '', confidence: 0, thumb: ''
         };
         this.syncToInputs();
+        this.setFrameState('');
         this.setTicker('وجّه الكاميرا نحو واجهة الصنف التالي...', 'missing');
         this.addLog('تم فتح سجل مؤقت لصنف جديد', 'info');
       },
 
-      mergeExtracted(data, thumb = '') {
+      mergeExtracted(data, thumb = '', reqSessionId = null) {
+        // Ignore stale in-flight responses for an older session; only attach expiry to last saved item if within 20s
+        if (reqSessionId !== null && reqSessionId !== this.sessionId) {
+          const exps = Array.isArray(data.expiryDates) ? data.expiryDates.filter(Boolean) : (data.expiry ? [data.expiry] : []);
+          if (exps.length && this.lastSavedItemId && (Date.now() - this.lastSavedAt) < 20000) {
+            const prev = State.items.find((x) => x.id === this.lastSavedItemId);
+            if (prev && !prev.expiry) {
+              prev.expiry = exps.join(', ');
+              saveStorage();
+              App.refreshAll();
+              playBeep('tick');
+              this.flashCheck(`✓ رُبط التاريخ بـ ${prev.tradeName}: ${prev.expiry}`, 1100);
+              this.addLog(`ربط تلقائي للتاريخ المتأخر (${prev.expiry}) بآخر صنف: ${prev.tradeName}`, 'ok');
+            }
+          }
+          return;
+        }
+
+        // Guard against orphan expiry-only frames when no active item is open
+        const hasName = Boolean(data.tradeName && String(data.tradeName).trim());
+        const expList = Array.isArray(data.expiryDates) ? data.expiryDates.filter(Boolean) : (data.expiry ? [data.expiry] : []);
+        if (!hasName && !this.acc.tradeName && expList.length) {
+          if (this.lastSavedItemId && (Date.now() - this.lastSavedAt) < 20000) {
+            const prev = State.items.find((x) => x.id === this.lastSavedItemId);
+            if (prev) {
+              const ex = prev.expiry ? prev.expiry.split(',').map((s) => s.trim()).filter(Boolean) : [];
+              expList.forEach((d) => { if (!ex.includes(d)) ex.push(d); });
+              prev.expiry = ex.join(', ');
+              saveStorage();
+              App.refreshAll();
+              playBeep('tick');
+              this.flashCheck(`✓ رُبط التاريخ بـ ${prev.tradeName}: ${prev.expiry}`, 1100);
+              this.addLog(`ربط التاريخ (${expList.join('، ')}) بآخر صنف محفوظ: ${prev.tradeName}`, 'ok');
+              return;
+            }
+          }
+          this.setTicker(`⏳ تم رصد تاريخ (${expList.join('، ')}) — صوّر واجهة العلبة أولاً لعدم إنشاء صنف فارغ`, 'missing');
+          this.addLog(`تم تجاهل لقطة تاريخ منفردة بدون اسم (${expList.join('، ')})`, 'warn');
+          return;
+        }
+
         const newlyCaptured = [];
-        if (data.tradeName && !this.acc.tradeName) { this.acc.tradeName = data.tradeName; newlyCaptured.push(`الاسم: ${data.tradeName}`); }
+        if (hasName && !this.acc.tradeName) { this.acc.tradeName = data.tradeName; newlyCaptured.push(`الاسم: ${data.tradeName}`); }
         if (data.activeIngredient && !this.acc.activeIngredient) this.acc.activeIngredient = data.activeIngredient;
         if (data.strength && !this.acc.strength) { this.acc.strength = data.strength; newlyCaptured.push(`التركيز: ${data.strength}`); }
         if (data.dosageForm && !this.acc.dosageForm) { this.acc.dosageForm = data.dosageForm; newlyCaptured.push(`الشكل: ${data.dosageForm}`); }
-        if (data.packSize && !this.acc.packSize) { this.acc.packSize = data.packSize; newlyCaptured.push(`الحجم: ${data.packSize}`); }
-        if (data.barcode && !this.acc.barcode) { this.acc.barcode = data.barcode; newlyCaptured.push(`الباركود`); }
-        if (data.category) this.acc.category = data.category;
 
-        if (Array.isArray(data.expiryDates) && data.expiryDates.length) {
+        const detectedPack = data.packSize || this.extractPackSizeFallback(`${data.tradeName || ''} ${data.strength || ''} ${data.dosageForm || ''}`);
+        if (detectedPack && !this.acc.packSize) { this.acc.packSize = detectedPack; newlyCaptured.push(`الحجم: ${detectedPack}`); }
+
+        if (data.barcode && !this.acc.barcode) { this.acc.barcode = data.barcode; newlyCaptured.push(`الباركود`); }
+        if (data.category && !this.acc.tradeName) this.acc.category = data.category;
+
+        if (expList.length) {
           const existing = this.acc.expiry ? this.acc.expiry.split(',').map((s) => s.trim()).filter(Boolean) : [];
           const added = [];
-          data.expiryDates.forEach((d) => {
+          expList.forEach((d) => {
             if (d && !existing.includes(d)) { existing.push(d); added.push(d); }
           });
           if (added.length) {
             this.acc.expiry = existing.join(', ');
             newlyCaptured.push(`الصلاحية: ${added.join('، ')}`);
           }
-        } else if (data.expiry && !this.acc.expiry) {
-          this.acc.expiry = data.expiry;
-          newlyCaptured.push(`الصلاحية: ${data.expiry}`);
         }
 
         if (typeof data.quantity === 'number' && data.quantity > 0 && data.quantity > this.acc.quantity) {
@@ -2442,14 +2491,14 @@
         if (typeof data.confidence === 'number') {
           this.acc.confidence = Math.max(this.acc.confidence || 0, Math.round(data.confidence));
         }
-        if (thumb && !this.acc.thumb) this.acc.thumb = thumb;
+        // Always keep the front box photo (do not overwrite with expiry-only side photo)
+        if (thumb && !this.acc.thumb && hasName) this.acc.thumb = thumb;
 
         this.syncToInputs();
 
         if (newlyCaptured.length) {
           playBeep('tick');
           this.addLog(`تم التقاط ← ${newlyCaptured.join(' • ')}`, 'ok');
-          // Big instant checkmark feedback so the pharmacist can immediately turn to the expiry date
           if (newlyCaptured.some((x) => x.startsWith('الاسم:'))) {
             this.flashCheck(this.acc.expiry ? `✓ تم: ${this.acc.tradeName}` : `✓ تم الاسم — لف على التاريخ الآن!`, 1100);
           } else if (newlyCaptured.some((x) => x.startsWith('الصلاحية:'))) {
@@ -2461,7 +2510,8 @@
         if (autoSave && this.acc.tradeName && this.acc.expiry) {
           playBeep('complete');
           this.flashCheck(`✅ تم الحفظ التلقائي: ${this.acc.tradeName}`, 950);
-          setTimeout(() => this.commitAccumulator(false), 650);
+          const lockedSession = this.sessionId;
+          setTimeout(() => { if (this.sessionId === lockedSession) this.commitAccumulator(false); }, 650);
           return;
         }
 
@@ -2655,6 +2705,7 @@
       },
 
       async captureNow(fromAuto = false) {
+        if (fromAuto && Date.now() < this.cooldownUntil) return;
         const video = document.getElementById('camera-video');
         const img = document.getElementById('uploaded-preview');
         const source = !video.classList.contains('hidden') ? video : (!img.classList.contains('hidden') ? img : null);
@@ -2662,16 +2713,16 @@
           toast('شغّل الكاميرا أو ارفع صورة أولاً — أو جرّب «محاكاة»', 'warning');
           return;
         }
-        const srcW = source.videoWidth || source.naturalWidth || 640;
-        const srcH = source.videoHeight || source.naturalHeight || 480;
+        const srcW = source.videoWidth || source.naturalWidth || 800;
+        const srcH = source.videoHeight || source.naturalHeight || 600;
         const isVideo = !video.classList.contains('hidden');
-        // Auto-Crop center focus frame on live camera feed for faster uploads & cleaner reading
-        const sx = isVideo ? Math.round(srcW * 0.12) : 0;
-        const sy = isVideo ? Math.round(srcH * 0.18) : 0;
-        const sw = isVideo ? Math.round(srcW * 0.76) : srcW;
-        const sh = isVideo ? Math.round(srcH * 0.64) : srcH;
+        // Wide Auto-Crop (94% x 90%) keeps bottom edges & corners where "20 قرص" / "120ml" are printed!
+        const sx = isVideo ? Math.round(srcW * 0.03) : 0;
+        const sy = isVideo ? Math.round(srcH * 0.05) : 0;
+        const sw = isVideo ? Math.round(srcW * 0.94) : srcW;
+        const sh = isVideo ? Math.round(srcH * 0.90) : srcH;
         const canvas = document.createElement('canvas');
-        const w = Math.min(640, sw);
+        const w = Math.min(800, sw);
         const h = Math.round(w * (sh / sw));
         canvas.width = w; canvas.height = h;
         canvas.getContext('2d').drawImage(source, sx, sy, sw, sh, 0, 0, w, h);
@@ -2683,13 +2734,14 @@
         }
 
         // 1) Try native free BarcodeDetector first (zero API cost!)
+        const reqSessionId = this.sessionId;
         if ('BarcodeDetector' in window) {
           try {
             const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'qr_code'] });
             const codes = await det.detect(source);
             if (codes?.length) {
               const code = codes[0].rawValue;
-              this.mergeExtracted({ barcode: code });
+              this.mergeExtracted({ barcode: code }, '', reqSessionId);
               this.tryFillFromSystemBarcode(code);
             }
           } catch {}
@@ -2697,7 +2749,7 @@
 
         // 2) Fast 2-step mode: if tradeName is already known and only expiry is missing, send lightweight expiry-only request!
         const mode = (this.acc.tradeName && !this.acc.expiry) ? 'expiry' : 'full';
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
         const thumb = this.makeThumb(canvas);
         if (!AIEngine.hasAnyCloudProvider()) {
           this.setTicker('⚠️ لم يتم ضبط مفتاح AI سحابي — اذهب للإعدادات (أو جرّب المحاكاة الحية)', 'missing');
@@ -2706,12 +2758,12 @@
         }
         this.busy = true;
         this.setFrameState('working');
-        this.setTicker(mode === 'expiry' ? '⚡ قراءة تاريخ الصلاحية فقط (وضع سريع 3×)...' : '⏳ جاري تحليل الصورة بالذكاء الاصطناعي السحابي...', 'working');
+        this.setTicker(mode === 'expiry' ? '⚡ قراءة تاريخ الصلاحية فقط (وضع سريع 3×)...' : '⏳ جاري تحليل الصورة (الاسم + الحجم + الشكل)...', 'working');
         document.getElementById('hud-provider-badge').textContent = mode === 'expiry' ? 'EXP سريع...' : 'جاري التحليل...';
         try {
           const res = await AIEngine.analyzeImage(dataUrl, mode);
           document.getElementById('hud-provider-badge').textContent = `${res.provider}${mode === 'expiry' ? ' • EXP' : ''}`;
-          this.mergeExtracted(res.data, thumb);
+          this.mergeExtracted(res.data, thumb, reqSessionId);
           if (this.acc.tradeName && this.acc.expiry) this.setFrameState('done');
           else if (this.acc.tradeName) this.setFrameState('expiry');
           else this.setFrameState('');
@@ -2800,17 +2852,31 @@
             });
             const out = await AIEngine.analyzeImage(dataUrl);
             const d = out.data;
+            const exps = Array.isArray(d.expiryDates) ? d.expiryDates.filter(Boolean) : (d.expiry ? [d.expiry] : []);
+            if (!d.tradeName && exps.length && State.items.length) {
+              const prev = State.items[0];
+              const existing = prev.expiry ? prev.expiry.split(',').map((s) => s.trim()).filter(Boolean) : [];
+              exps.forEach((x) => { if (!existing.includes(x)) existing.push(x); });
+              prev.expiry = existing.join(', ');
+              q.status = 'done';
+              saveStorage();
+              App.refreshAll();
+              this.renderQueue();
+              continue;
+            }
+            const detectedPack = d.packSize || this.extractPackSizeFallback(`${d.tradeName || ''} ${d.strength || ''} ${d.dosageForm || ''}`);
             State.items.unshift({
               id: uid(),
               tradeName: d.tradeName || q.name.replace(/\.[^.]+$/, ''),
               activeIngredient: d.activeIngredient || '',
               strength: d.strength || '',
               dosageForm: d.dosageForm || '',
-              packSize: d.packSize || '',
-              expiry: Array.isArray(d.expiryDates) ? d.expiryDates.join(', ') : (d.expiry || ''),
+              packSize: detectedPack || '',
+              expiry: exps.join(', '),
               quantity: d.quantity || 1,
               barcode: d.barcode || '',
               category: d.category || 'أدوية',
+              shelf: document.getElementById('acc-shelf')?.value.trim() || '',
               confidence: d.confidence || 80,
               thumb: '',
               notes: `تم التحليل من الطابور (${out.provider})`,
