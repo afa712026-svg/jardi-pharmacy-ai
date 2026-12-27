@@ -2412,6 +2412,9 @@
 
       resetAccumulator() {
         this.sessionId += 1;
+        this.lastFrameSig = null;
+        this.busy = false;
+        this.busySince = 0;
         this.acc = {
           tradeName: '', activeIngredient: '', strength: '', dosageForm: '',
           packSize: '', expiry: '', quantity: 0, barcode: '',
@@ -2598,7 +2601,7 @@
           category: this.acc.category || 'أدوية',
           shelf: document.getElementById('acc-shelf')?.value.trim() || this.acc.shelf || '',
           confidence: this.acc.confidence || (manual ? 95 : 80),
-          thumb: this.acc.thumb || '',
+          thumb: (this.acc.thumb && this.acc.thumb.startsWith('data:image/')) ? this.acc.thumb : '',
           notes: '',
           createdAt: new Date().toISOString()
         };
@@ -2610,10 +2613,16 @@
         );
         if (dup) {
           dup.quantity += item.quantity;
+          this.lastSavedItemId = dup.id;
+          this.lastSavedAt = Date.now();
+          this.cooldownUntil = Date.now() + 1800;
           toast(`تم دمج الكمية مع الصنف الموجود (${dup.tradeName}) ليصبح ${dup.quantity}`, 'success');
           this.addLog(`دمج كمية +${item.quantity} لـ ${dup.tradeName} (الإجمالي: ${dup.quantity})`, 'ok');
         } else {
           State.items.unshift(item);
+          this.lastSavedItemId = item.id;
+          this.lastSavedAt = Date.now();
+          this.cooldownUntil = Date.now() + 1800;
           toast(`تم حفظ الصنف: ${item.tradeName}`, 'success');
           this.addLog(`حُفظ في الشيت: ${item.tradeName} (${item.quantity} عبوة)`, 'ok');
         }
@@ -2676,6 +2685,10 @@
         this.stopAutoLoop();
         const ms = Number(State.settings.intervalMs || 2500);
         this.autoTimer = setInterval(() => {
+          if (this.busy && this.busySince && (Date.now() - this.busySince > 14000)) {
+            this.busy = false;
+            this.busySince = 0;
+          }
           if (this.stream && !this.busy) this.captureNow(true);
         }, ms);
       },
@@ -2699,7 +2712,7 @@
         if (!this.lastFrameSig) return false;
         let diff = 0;
         for (let i = 0; i < sig.length; i++) diff += Math.abs(sig[i] - this.lastFrameSig[i]);
-        return (diff / sig.length) < 6;
+        return (diff / sig.length) < 3.5;
       },
 
       makeThumb(sourceEl) {
@@ -2711,16 +2724,25 @@
 
       async captureNow(fromAuto = false) {
         if (fromAuto && Date.now() < this.cooldownUntil) return;
+        if (this.busy && this.busySince && (Date.now() - this.busySince > 14000)) {
+          this.busy = false;
+          this.busySince = 0;
+        }
+        if (fromAuto && this.busy) return;
         const video = document.getElementById('camera-video');
         const img = document.getElementById('uploaded-preview');
-        const source = !video.classList.contains('hidden') ? video : (!img.classList.contains('hidden') ? img : null);
+        const isVideo = !video.classList.contains('hidden');
+        const source = isVideo ? video : (!img.classList.contains('hidden') ? img : null);
         if (!source) {
           toast('شغّل الكاميرا أو ارفع صورة أولاً — أو جرّب «محاكاة»', 'warning');
           return;
         }
+        if (isVideo && video.readyState < 2) {
+          if (!fromAuto) toast('جاري تجهيز الكاميرا، انتظر لحظة...', 'info');
+          return;
+        }
         const srcW = source.videoWidth || source.naturalWidth || 800;
         const srcH = source.videoHeight || source.naturalHeight || 600;
-        const isVideo = !video.classList.contains('hidden');
         // Wide Auto-Crop (94% x 90%) keeps bottom edges & corners where "20 قرص" / "120ml" are printed!
         const sx = isVideo ? Math.round(srcW * 0.03) : 0;
         const sy = isVideo ? Math.round(srcH * 0.05) : 0;
@@ -2738,12 +2760,14 @@
           this.lastFrameSig = sig;
         }
 
-        // 1) Try native free BarcodeDetector first (zero API cost!)
+        // 1) Try native free BarcodeDetector first (zero API cost, cached instance!)
         const reqSessionId = this.sessionId;
         if ('BarcodeDetector' in window) {
           try {
-            const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'qr_code'] });
-            const codes = await det.detect(source);
+            if (!this._barcodeDetector) {
+              this._barcodeDetector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'qr_code'] });
+            }
+            const codes = await this._barcodeDetector.detect(source);
             if (codes?.length) {
               const code = codes[0].rawValue;
               this.mergeExtracted({ barcode: code }, '', reqSessionId);
@@ -2762,6 +2786,7 @@
           return;
         }
         this.busy = true;
+        this.busySince = Date.now();
         this.setFrameState('working');
         this.setTicker(mode === 'expiry' ? '⚡ قراءة تاريخ الصلاحية فقط (وضع سريع 3×)...' : '⏳ جاري تحليل الصورة (الاسم + الحجم + الشكل)...', 'working');
         document.getElementById('hud-provider-badge').textContent = mode === 'expiry' ? 'EXP سريع...' : 'جاري التحليل...';
@@ -2778,6 +2803,7 @@
           this.addLog(`خطأ في التحليل: ${err.message}`, 'err');
         } finally {
           this.busy = false;
+          this.busySince = 0;
         }
       },
 
@@ -3560,7 +3586,7 @@
                   const rev = itemNeedsReview(it);
                   const ex = expiryStatus(it.expiry);
                   return `<tr>
-                    <td>${it.thumb ? `<img class="thumb" src="${it.thumb}" alt="" />` : '<div class="thumb">💊</div>'}</td>
+                    <td>${(it.thumb && it.thumb.startsWith('data:image/')) ? `<img class="thumb" src="${esc(it.thumb)}" alt="" />` : '<div class="thumb">💊</div>'}</td>
                     <td>
                       <strong>${esc(it.tradeName)}</strong>
                       <div style="font-size:11px;color:var(--text-muted)">${esc(it.barcode || it.category)}</div>
