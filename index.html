@@ -514,6 +514,10 @@
       animation: scanMove 2.4s ease-in-out infinite;
     }
     .scan-frame.idle .scan-line { display: none; }
+    .scan-frame.working { border-color: #f59e0b; border-style: solid; box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.22), 0 0 22px rgba(245, 158, 11, 0.45); }
+    .scan-frame.expiry { border-color: #fb923c; border-style: solid; box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.20), 0 0 22px rgba(251, 146, 60, 0.5); }
+    .scan-frame.done { border-color: #10b981; border-style: solid; box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.16), 0 0 26px rgba(16, 185, 129, 0.6); }
+    .scan-frame.done .scan-line { display: none; }
     @keyframes scanMove {
       0% { top: 6%; opacity: 0.4; }
       50% { top: 92%; opacity: 1; }
@@ -1164,6 +1168,10 @@
                 </div>
                 <div style="display:flex;align-items:center;gap:10px;font-size:12px;font-weight:700;flex-wrap:wrap">
                   <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                    <span>باركود متواصل</span>
+                    <label class="switch"><input type="checkbox" id="opt-burst" /><span class="slider"></span></label>
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
                     <span>حفظ تلقائي</span>
                     <label class="switch"><input type="checkbox" id="opt-autosave" /><span class="slider"></span></label>
                   </label>
@@ -1228,6 +1236,7 @@
               <div class="scanner-controls">
                 <button class="btn btn-primary" id="btn-cam-toggle" onclick="Scanner.toggleCamera()">📷 تشغيل الكاميرا</button>
                 <button class="btn" onclick="Scanner.captureNow()">⚡ التقط وحلّل الآن</button>
+                <button class="btn" id="btn-torch" onclick="Scanner.toggleTorch()" title="تشغيل الفلاش">🔦 فلاش</button>
                 <button class="btn" onclick="document.getElementById('single-photo-input').click()">🖼️ رفع صورة</button>
                 <button class="btn" onclick="document.getElementById('batch-photo-input').click()">🗂️ طابور صور متعددة</button>
                 <button class="btn btn-warning" onclick="Scanner.startDemoScan()">🎯 محاكاة</button>
@@ -1235,10 +1244,19 @@
                 <input type="file" id="batch-photo-input" accept="image/*" multiple class="hidden" onchange="Scanner.handleBatchUpload(event)" />
               </div>
 
-              <!-- Quick Barcode Input (100% free) -->
+              <!-- Quick Barcode + Shelf/Zone Tag -->
               <div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
-                <input type="text" class="input" id="quick-barcode" placeholder="أدخل أو امسح الباركود يدوياً للبحث السريع (مجاني 100%)" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter') Scanner.lookupBarcode()" />
-                <button class="btn" onclick="Scanner.lookupBarcode()">🔎 مطابقة باركود</button>
+                <input type="text" class="input" id="quick-barcode" placeholder="باركود سريع (مجاني 100%)" style="flex:1.2;min-width:165px" onkeydown="if(event.key==='Enter') Scanner.lookupBarcode()" />
+                <button class="btn btn-sm" onclick="Scanner.lookupBarcode()">🔎 مطابقة</button>
+                <input type="text" class="input" id="acc-shelf" list="shelf-presets" placeholder="📍 الرف / القسم (مثال: رف A1)" style="flex:1;min-width:140px" onchange="Scanner.syncFromInputs()" />
+                <datalist id="shelf-presets">
+                  <option value="رف A1"></option>
+                  <option value="رف A2"></option>
+                  <option value="الثلاجة"></option>
+                  <option value="مستحضرات التجميل"></option>
+                  <option value="المستلزمات الطبية"></option>
+                  <option value="المخزن"></option>
+                </datalist>
               </div>
             </div>
 
@@ -1996,31 +2014,43 @@
         Settings.renderLog();
       },
 
-      async callCloudflare(imageDataUrl) {
+      async fetchWithTimeout(url, options, timeoutMs = 8000) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          return await fetch(url, { ...options, signal: ctrl.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+
+      async callCloudflare(imageDataUrl, mode = 'full') {
         const url = (State.settings.cfUrl || '').replace(/\/$/, '');
         if (!url) throw new Error('لم يتم إدخال رابط Cloudflare Worker');
         const t0 = performance.now();
-        const res = await fetch(url, {
+        const res = await this.fetchWithTimeout(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             image: imageDataUrl,
+            mode,
             openrouterModel: State.settings.orModel,
             groqModel: State.settings.groqModel
           })
-        });
+        }, mode === 'expiry' ? 7000 : 12000);
         const data = await res.json();
         if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        this.log(data.provider || 'Cloudflare AI', true, Math.round(performance.now() - t0), data.model || 'نجاح');
-        return { provider: data.provider || 'Cloudflare AI', data: data.data };
+        this.log(data.provider || 'Cloudflare AI', true, Math.round(performance.now() - t0), `${mode === 'expiry' ? '[EXP] ' : ''}${data.model || 'نجاح'}`);
+        return { provider: data.provider || 'Cloudflare AI', mode, data: data.data };
       },
 
-      async callOpenRouter(imageDataUrl) {
+      async callOpenRouter(imageDataUrl, mode = 'full') {
         const key = (State.settings.orKey || '').trim();
         if (!key) throw new Error('لم يتم إدخال مفتاح OpenRouter');
         const model = (State.settings.orModel || 'qwen/qwen2.5-vl-32b-instruct:free').trim();
+        const isExp = mode === 'expiry';
         const t0 = performance.now();
-        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        const res = await this.fetchWithTimeout('https://openrouter.ai/api/v1/chat/completions', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2030,32 +2060,34 @@
           body: JSON.stringify({
             model,
             temperature: 0.1,
+            max_tokens: isExp ? 80 : 512,
             messages: [
-              { role: 'system', content: AI_SYSTEM_PROMPT },
+              { role: 'system', content: isExp ? 'استخرج تاريخ الصلاحية (EXP) فقط كـ JSON: {"expiryDates":["MM/YYYY"]}' : AI_SYSTEM_PROMPT },
               {
                 role: 'user',
                 content: [
-                  { type: 'text', text: 'استخرج بيانات الصنف/المجموعة من هذه الصورة كـ JSON فقط.' },
+                  { type: 'text', text: isExp ? 'تاريخ الصلاحية فقط.' : 'استخرج بيانات الصنف/المجموعة من هذه الصورة كـ JSON فقط.' },
                   { type: 'image_url', image_url: { url: imageDataUrl } }
                 ]
               }
             ]
           })
-        });
+        }, isExp ? 7000 : 12000);
         if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}`);
         const json = await res.json();
         const parsed = this.extractJson(json?.choices?.[0]?.message?.content);
         if (!parsed) throw new Error('استجابة OpenRouter ليست JSON صالح');
         this.log('OpenRouter', true, Math.round(performance.now() - t0), model);
-        return { provider: 'OpenRouter', data: parsed };
+        return { provider: 'OpenRouter', mode, data: parsed };
       },
 
-      async callGroq(imageDataUrl) {
+      async callGroq(imageDataUrl, mode = 'full') {
         const key = (State.settings.groqKey || '').trim();
         if (!key) throw new Error('لم يتم إدخال مفتاح Groq');
         const model = (State.settings.groqModel || 'meta-llama/llama-4-scout-17b-16e-instruct').trim();
+        const isExp = mode === 'expiry';
         const t0 = performance.now();
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        const res = await this.fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2064,23 +2096,24 @@
           body: JSON.stringify({
             model,
             temperature: 0.1,
+            max_tokens: isExp ? 80 : 512,
             messages: [
               {
                 role: 'user',
                 content: [
-                  { type: 'text', text: AI_SYSTEM_PROMPT + '\nحلل الصورة وأعد JSON فقط.' },
+                  { type: 'text', text: (isExp ? 'استخرج تاريخ الصلاحية (EXP) فقط كـ JSON: {"expiryDates":["MM/YYYY"]}' : AI_SYSTEM_PROMPT) + '\nأعد JSON فقط.' },
                   { type: 'image_url', image_url: { url: imageDataUrl } }
                 ]
               }
             ]
           })
-        });
+        }, isExp ? 7000 : 12000);
         if (!res.ok) throw new Error(`Groq HTTP ${res.status}`);
         const json = await res.json();
         const parsed = this.extractJson(json?.choices?.[0]?.message?.content);
         if (!parsed) throw new Error('استجابة Groq ليست JSON صالح');
         this.log('Groq', true, Math.round(performance.now() - t0), model);
-        return { provider: 'Groq', data: parsed };
+        return { provider: 'Groq', mode, data: parsed };
       },
 
       hasAnyCloudProvider() {
@@ -2089,11 +2122,11 @@
                (State.settings.groqEnabled && State.settings.groqKey);
       },
 
-      async analyzeImage(imageDataUrl) {
+      async analyzeImage(imageDataUrl, mode = 'full') {
         const chain = [];
-        if (State.settings.cfEnabled && State.settings.cfUrl) chain.push({ name: 'Cloudflare Worker', fn: () => this.callCloudflare(imageDataUrl) });
-        if (State.settings.orEnabled && State.settings.orKey) chain.push({ name: 'OpenRouter', fn: () => this.callOpenRouter(imageDataUrl) });
-        if (State.settings.groqEnabled && State.settings.groqKey) chain.push({ name: 'Groq', fn: () => this.callGroq(imageDataUrl) });
+        if (State.settings.cfEnabled && State.settings.cfUrl) chain.push({ name: 'Cloudflare Worker', fn: () => this.callCloudflare(imageDataUrl, mode) });
+        if (State.settings.orEnabled && State.settings.orKey) chain.push({ name: 'OpenRouter', fn: () => this.callOpenRouter(imageDataUrl, mode) });
+        if (State.settings.groqEnabled && State.settings.groqKey) chain.push({ name: 'Groq', fn: () => this.callGroq(imageDataUrl, mode) });
 
         if (!chain.length) {
           throw new Error('NO_PROVIDER');
@@ -2103,8 +2136,8 @@
           try {
             return await p.fn();
           } catch (e) {
-            errs.push(`${p.name}: ${e.message}`);
-            this.log(p.name, false, 0, e.message);
+            errs.push(`${p.name}: ${e.name === 'AbortError' ? 'انتهت المهلة' : e.message}`);
+            this.log(p.name, false, 0, e.name === 'AbortError' ? 'Timeout' : e.message);
           }
         }
         throw new Error(errs.join(' | '));
@@ -2115,15 +2148,20 @@
     const Scanner = {
       stream: null,
       autoTimer: null,
+      burstTimer: null,
       demoTimer: null,
+      wakeLock: null,
+      torchOn: false,
       lastFrameSig: null,
+      lastBurstCode: '',
+      lastBurstTime: 0,
       busy: false,
       queue: [],
       logItems: [],
       acc: {
         tradeName: '', activeIngredient: '', strength: '', dosageForm: '',
         packSize: '', expiry: '', quantity: 0, barcode: '',
-        category: 'أدوية', confidence: 0, thumb: ''
+        category: 'أدوية', shelf: '', confidence: 0, thumb: ''
       },
 
       fieldsMeta: [
@@ -2141,6 +2179,119 @@
           if (e.target.checked) this.startAutoLoop();
           else this.stopAutoLoop();
         });
+        document.getElementById('opt-burst')?.addEventListener('change', (e) => {
+          if (e.target.checked) this.startBurstLoop();
+          else this.stopBurstLoop();
+        });
+      },
+
+      setFrameState(state) {
+        const f = document.getElementById('scan-frame');
+        if (!f) return;
+        f.classList.remove('working', 'expiry', 'done');
+        if (state) f.classList.add(state);
+      },
+
+      async requestWakeLock() {
+        try {
+          if ('wakeLock' in navigator && !this.wakeLock) {
+            this.wakeLock = await navigator.wakeLock.request('screen');
+          }
+        } catch {}
+      },
+
+      async releaseWakeLock() {
+        try {
+          if (this.wakeLock) { await this.wakeLock.release(); this.wakeLock = null; }
+        } catch {}
+      },
+
+      async toggleTorch() {
+        if (!this.stream) {
+          toast('شغّل الكاميرا أولاً لاستخدام الفلاش', 'warning');
+          return;
+        }
+        const track = this.stream.getVideoTracks()[0];
+        const caps = track?.getCapabilities?.() || {};
+        if (!caps.torch) {
+          toast('جهازك أو المتصفح لا يدعم تشغيل الفلاش من الكاميرا', 'warning');
+          return;
+        }
+        this.torchOn = !this.torchOn;
+        try {
+          await track.applyConstraints({ advanced: [{ torch: this.torchOn }] });
+          const btn = document.getElementById('btn-torch');
+          if (btn) btn.textContent = this.torchOn ? '💡 إطفاء' : '🔦 فلاش';
+        } catch {
+          this.torchOn = false;
+          toast('تعذّر تشغيل الفلاش على هذا الجهاز', 'warning');
+        }
+      },
+
+      startBurstLoop() {
+        this.stopBurstLoop();
+        if (!('BarcodeDetector' in window)) {
+          toast('المتصفح لا يدعم قراءة الباركود التلقائية — استخدم حقل الباركود السريع', 'warning');
+          document.getElementById('opt-burst').checked = false;
+          return;
+        }
+        const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'upc_a'] });
+        this.burstTimer = setInterval(async () => {
+          if (!this.stream) return;
+          const video = document.getElementById('camera-video');
+          if (video.classList.contains('hidden') || !video.videoWidth) return;
+          try {
+            const codes = await det.detect(video);
+            if (!codes?.length) return;
+            const code = codes[0].rawValue;
+            const now = Date.now();
+            if (code === this.lastBurstCode && now - this.lastBurstTime < 1500) return;
+            this.lastBurstCode = code;
+            this.lastBurstTime = now;
+            this.handleBurstBarcode(code);
+          } catch {}
+        }, 280);
+        this.addLog('⚡ تم تفعيل وضع الباركود المتواصل (بيب = +1 فوري)', 'ok');
+      },
+
+      stopBurstLoop() {
+        if (this.burstTimer) { clearInterval(this.burstTimer); this.burstTimer = null; }
+      },
+
+      handleBurstBarcode(code) {
+        const inv = State.items.find((x) => x.barcode === code);
+        if (inv) {
+          inv.quantity = Number(inv.quantity || 0) + 1;
+          saveStorage();
+          App.refreshAll();
+          playBeep('tick');
+          this.flashCheck(`+1 ${inv.tradeName} (${inv.quantity})`, 700);
+          this.setFrameState('done');
+          this.addLog(`⚡ باركود متواصل: ${inv.tradeName} ← ${inv.quantity}`, 'ok');
+          return;
+        }
+        // Check system sheet
+        const bcCol = document.getElementById('map-barcode')?.value;
+        const nameCol = document.getElementById('map-name')?.value;
+        const sysHit = (State.systemRows.length && bcCol && nameCol)
+          ? State.systemRows.find((r) => String(r[bcCol] || '').trim() === code)
+          : null;
+        const item = {
+          id: uid(),
+          tradeName: sysHit ? String(sysHit[nameCol]) : `باركود ${code}`,
+          activeIngredient: '', strength: '', dosageForm: '', packSize: '', expiry: '',
+          quantity: 1, barcode: code, category: 'أدوية',
+          shelf: document.getElementById('acc-shelf')?.value.trim() || '',
+          confidence: sysHit ? 98 : 70, thumb: '', notes: sysHit ? 'باركود متواصل (أضف الصلاحية)' : 'باركود جديد',
+          createdAt: new Date().toISOString()
+        };
+        State.items.unshift(item);
+        saveStorage();
+        App.refreshAll();
+        playBeep('tick');
+        this.flashCheck(`+1 ${item.tradeName}`, 750);
+        this.setFrameState('done');
+        this.addLog(`⚡ باركود جديد: ${item.tradeName}`, 'ok');
       },
 
       addLog(msg, kind = 'info') {
@@ -2390,6 +2541,7 @@
           quantity: qty,
           barcode: this.acc.barcode || '',
           category: this.acc.category || 'أدوية',
+          shelf: document.getElementById('acc-shelf')?.value.trim() || this.acc.shelf || '',
           confidence: this.acc.confidence || (manual ? 95 : 80),
           thumb: this.acc.thumb || '',
           notes: '',
@@ -2441,7 +2593,9 @@
           document.getElementById('btn-cam-toggle').innerHTML = '⏹️ إيقاف الكاميرا';
           this.setTicker('الكاميرا جاهزة — وجّهها نحو الصنف أو اضغط «التقط وحلّل الآن»', 'missing');
           this.addLog('تم تشغيل الكاميرا الخلفية بنجاح', 'ok');
+          this.requestWakeLock();
           if (document.getElementById('opt-auto').checked) this.startAutoLoop();
+          if (document.getElementById('opt-burst')?.checked) this.startBurstLoop();
         } catch (err) {
           toast('تعذّر الوصول للكاميرا (تأكد من منح الإذن أو استخدم HTTPS)', 'error');
         }
@@ -2449,6 +2603,11 @@
 
       stopCamera() {
         this.stopAutoLoop();
+        this.stopBurstLoop();
+        this.releaseWakeLock();
+        this.torchOn = false;
+        const torchBtn = document.getElementById('btn-torch');
+        if (torchBtn) torchBtn.textContent = '🔦 فلاش';
         if (this.stream) {
           this.stream.getTracks().forEach((t) => t.stop());
           this.stream = null;
@@ -2503,11 +2662,19 @@
           toast('شغّل الكاميرا أو ارفع صورة أولاً — أو جرّب «محاكاة»', 'warning');
           return;
         }
+        const srcW = source.videoWidth || source.naturalWidth || 640;
+        const srcH = source.videoHeight || source.naturalHeight || 480;
+        const isVideo = !video.classList.contains('hidden');
+        // Auto-Crop center focus frame on live camera feed for faster uploads & cleaner reading
+        const sx = isVideo ? Math.round(srcW * 0.12) : 0;
+        const sy = isVideo ? Math.round(srcH * 0.18) : 0;
+        const sw = isVideo ? Math.round(srcW * 0.76) : srcW;
+        const sh = isVideo ? Math.round(srcH * 0.64) : srcH;
         const canvas = document.createElement('canvas');
-        const w = Math.min(640, source.videoWidth || source.naturalWidth || 640);
-        const h = Math.round(w * ((source.videoHeight || source.naturalHeight || 480) / (source.videoWidth || source.naturalWidth || 640)));
+        const w = Math.min(640, sw);
+        const h = Math.round(w * (sh / sw));
         canvas.width = w; canvas.height = h;
-        canvas.getContext('2d').drawImage(source, 0, 0, w, h);
+        canvas.getContext('2d').drawImage(source, sx, sy, sw, sh, 0, 0, w, h);
 
         if (fromAuto) {
           const sig = this.frameSignature(canvas);
@@ -2519,7 +2686,7 @@
         if ('BarcodeDetector' in window) {
           try {
             const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'qr_code'] });
-            const codes = await det.detect(canvas);
+            const codes = await det.detect(source);
             if (codes?.length) {
               const code = codes[0].rawValue;
               this.mergeExtracted({ barcode: code });
@@ -2528,7 +2695,8 @@
           } catch {}
         }
 
-        // 2) Send fast compressed frame to free non-Google cloud AI fallback chain
+        // 2) Fast 2-step mode: if tradeName is already known and only expiry is missing, send lightweight expiry-only request!
+        const mode = (this.acc.tradeName && !this.acc.expiry) ? 'expiry' : 'full';
         const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
         const thumb = this.makeThumb(canvas);
         if (!AIEngine.hasAnyCloudProvider()) {
@@ -2537,13 +2705,18 @@
           return;
         }
         this.busy = true;
-        this.setTicker('⏳ جاري تحليل الصورة بالذكاء الاصطناعي السحابي...', 'working');
-        document.getElementById('hud-provider-badge').textContent = 'جاري التحليل...';
+        this.setFrameState('working');
+        this.setTicker(mode === 'expiry' ? '⚡ قراءة تاريخ الصلاحية فقط (وضع سريع 3×)...' : '⏳ جاري تحليل الصورة بالذكاء الاصطناعي السحابي...', 'working');
+        document.getElementById('hud-provider-badge').textContent = mode === 'expiry' ? 'EXP سريع...' : 'جاري التحليل...';
         try {
-          const res = await AIEngine.analyzeImage(dataUrl);
-          document.getElementById('hud-provider-badge').textContent = res.provider;
+          const res = await AIEngine.analyzeImage(dataUrl, mode);
+          document.getElementById('hud-provider-badge').textContent = `${res.provider}${mode === 'expiry' ? ' • EXP' : ''}`;
           this.mergeExtracted(res.data, thumb);
+          if (this.acc.tradeName && this.acc.expiry) this.setFrameState('done');
+          else if (this.acc.tradeName) this.setFrameState('expiry');
+          else this.setFrameState('');
         } catch (err) {
+          this.setFrameState('');
           this.setTicker(`⚠️ تعذر التحليل: ${err.message}`, 'missing');
           this.addLog(`خطأ في التحليل: ${err.message}`, 'err');
         } finally {
@@ -3516,6 +3689,40 @@
             toast(`تمت استعادة ${data.items.length} صنف بنجاح!`, 'success');
           } catch (e) {
             toast('تعذر استعادة النسخة الاحتياطية: ' + e.message, 'error');
+          }
+        };
+        r.readAsText(file);
+        event.target.value = '';
+      },
+
+      mergeBackupJson(event) {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        const r = new FileReader();
+        r.onload = () => {
+          try {
+            const data = JSON.parse(r.result);
+            if (!Array.isArray(data.items)) throw new Error('ملف غير صالح');
+            let added = 0, merged = 0;
+            for (const incoming of data.items) {
+              if (!incoming?.tradeName) continue;
+              const dup = State.items.find((x) =>
+                (incoming.barcode && x.barcode === incoming.barcode && x.expiry === incoming.expiry) ||
+                (normalizeName(x.tradeName) === normalizeName(incoming.tradeName) && normalizeName(x.strength) === normalizeName(incoming.strength) && x.expiry === incoming.expiry)
+              );
+              if (dup) {
+                dup.quantity = Number(dup.quantity || 0) + Number(incoming.quantity || 0);
+                merged++;
+              } else {
+                State.items.unshift({ ...incoming, id: uid() });
+                added++;
+              }
+            }
+            saveStorage();
+            this.refreshAll();
+            toast(`تم الدمج: +${added} صنف جديد • ${merged} تم جمع كمياتهم!`, 'success');
+          } catch (e) {
+            toast('تعذر دمج الملف: ' + e.message, 'error');
           }
         };
         r.readAsText(file);
