@@ -1171,6 +1171,10 @@
                     <span>باركود متواصل</span>
                     <label class="switch"><input type="checkbox" id="opt-burst" /><span class="slider"></span></label>
                   </label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer" title="يزيد تباين التاريخ المحفور بدون حبر">
+                    <span>فلتر تاريخ</span>
+                    <label class="switch"><input type="checkbox" id="opt-embossed" checked /><span class="slider"></span></label>
+                  </label>
                   <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
                     <span>حفظ تلقائي</span>
                     <label class="switch"><input type="checkbox" id="opt-autosave" /><span class="slider"></span></label>
@@ -1391,8 +1395,9 @@
                 <option>مستحضرات تجميل</option>
                 <option>مستلزمات طبية</option>
               </select>
-              <select class="select" id="inv-status" style="width:180px" onchange="App.renderInventory()">
+              <select class="select" id="inv-status" style="width:205px" onchange="App.renderInventory()">
                 <option value="all">كل الحالات</option>
+                <option value="exceptions">🚨 الاستثناءات (تحتاج تأكيد)</option>
                 <option value="confirmed">🟢 مؤكد</option>
                 <option value="review">🟡 يحتاج مراجعة</option>
                 <option value="near">⏰ قريب الانتهاء</option>
@@ -1905,11 +1910,88 @@
 
     function itemNeedsReview(item) {
       const thr = Number(State.settings.confThreshold || 85);
+      if (Array.isArray(item.validationFlags) && item.validationFlags.length > 0) return true;
+      if (item.expiry && item.expiryVerified === false && item.auditSource !== 'باركود' && item.auditSource !== 'يدوي') return true;
       if ((item.confidence ?? 100) < thr) return true;
       if (!item.tradeName) return true;
       if (item.category === 'أدوية' && (!item.expiry || !item.quantity)) return true;
       return false;
     }
+
+    /* ================= LAYER 1 & 3: DETERMINISTIC VALIDATION & ANOMALY ENGINE ================= */
+    const ValidationEngine = {
+      validate(item, sysQty = null) {
+        const flags = [];
+        // 1) Expiry date sanity bounds (month 01-12, year 2024-2035)
+        if (item.expiry) {
+          const parts = String(item.expiry).split(',').map((s) => s.trim()).filter(Boolean);
+          for (const d of parts) {
+            const p = parseExpiry(d);
+            if (!p || p.month < 1 || p.month > 12 || p.year < 2024 || p.year > 2035) {
+              flags.push(`تاريخ غير منطقي (${d})`);
+            }
+          }
+        }
+        // 2) Dosage form <-> pack size coherence
+        const form = String(item.dosageForm || '').trim();
+        const pack = String(item.packSize || '').toLowerCase();
+        if (form && pack) {
+          const isLiquidForm = ['شراب', 'معلق', 'نقط', 'غسول', 'سبراي'].includes(form);
+          const isSolidCount = ['أقراص', 'كبسولات', 'لبوس'].includes(form);
+          const hasMl = /(ml|مل)/i.test(pack);
+          const hasTabCap = /(قرص|اقراص|أقراص|كبسول|tab|cap)/i.test(pack);
+          if (isLiquidForm && hasTabCap && !hasMl) {
+            flags.push(`تعارض: ${form} مع "${item.packSize}"`);
+          } else if (isSolidCount && hasMl && !hasTabCap) {
+            flags.push(`تعارض: ${form} مع "${item.packSize}"`);
+          }
+        }
+        // 3) Anomaly detection against pharmacy system stock
+        const q = Number(item.quantity || 0);
+        if (sysQty !== null && !Number.isNaN(Number(sysQty)) && Number(sysQty) >= 0) {
+          const sq = Number(sysQty);
+          if (q > 0 && sq > 0 && (q >= sq * 3 && (q - sq) >= 5)) {
+            flags.push(`شذوذ عدّ: الفعلي ${q} مقابل ${sq} بالسيستم`);
+          } else if (q > 0 && sq >= 0 && Math.abs(q - sq) >= 20) {
+            flags.push(`فرق كبير عن السيستم (${q} مقابل ${sq})`);
+          }
+        }
+        return flags;
+      }
+    };
+
+    /* ================= CLOSED CATALOG GROUNDING (FROM PHARMACY SHEET) ================= */
+    const Catalog = {
+      entries: [],
+      build(rows, nameCol, qtyCol, bcCol, priceCol) {
+        this.entries = rows.map((r) => ({
+          name: String(r[nameCol] || '').trim(),
+          norm: normalizeName(r[nameCol] || ''),
+          barcode: bcCol ? String(r[bcCol] || '').trim() : '',
+          sysQty: qtyCol ? (Number(String(r[qtyCol] || '0').replace(/[^\d.-]/g, '')) || 0) : null,
+          price: priceCol ? (Number(String(r[priceCol] || '0').replace(/[^\d.-]/g, '')) || 0) : 0
+        })).filter((e) => e.name);
+      },
+      match(item) {
+        if (!this.entries.length) return null;
+        const bc = String(item.barcode || '').trim();
+        if (bc) {
+          const exactBc = this.entries.find((e) => e.barcode && e.barcode === bc);
+          if (exactBc) return { ...exactBc, score: 100, via: 'باركود' };
+        }
+        const query = [item.tradeName, item.strength, item.packSize].filter(Boolean).join(' ').trim();
+        if (!query) return null;
+        let best = null, bestScore = 0;
+        for (const e of this.entries) {
+          const s = Math.max(tokenSimilarity(query, e.name), tokenSimilarity(item.tradeName || '', e.name));
+          if (s > bestScore) { bestScore = s; best = e; }
+        }
+        if (best && bestScore >= 0.62) {
+          return { ...best, score: Math.round(bestScore * 100), via: 'الكتالوج' };
+        }
+        return null;
+      }
+    };
 
     function normalizeName(str) {
       if (!str) return '';
@@ -2161,7 +2243,8 @@
       acc: {
         tradeName: '', activeIngredient: '', strength: '', dosageForm: '',
         packSize: '', expiry: '', quantity: 0, barcode: '',
-        category: 'أدوية', shelf: '', confidence: 0, thumb: ''
+        category: 'أدوية', shelf: '', confidence: 0, thumb: '',
+        expiryVotes: {}, expiryVerified: false, auditSource: '', catalogMatch: null, validationFlags: []
       },
 
       fieldsMeta: [
@@ -2340,13 +2423,25 @@
           const rawVal = f.key === 'quantity' ? (this.acc.quantity > 0 ? `${this.acc.quantity} عبوة` : '') : (this.acc[f.key] || '');
           const filled = Boolean(rawVal);
           if (filled) doneCount += 1;
-          const partial = filled && this.acc.confidence > 0 && this.acc.confidence < Number(State.settings.confThreshold || 85) && f.key === 'expiry';
+          let expVotesBadge = '';
+          let unverifiedExp = false;
+          if (f.key === 'expiry' && filled) {
+            const firstExp = String(this.acc.expiry).split(',')[0].trim();
+            const v = (this.acc.expiryVotes && this.acc.expiryVotes[firstExp]) || 0;
+            if (v >= 2 || this.acc.expiryVerified) {
+              expVotesBadge = ' (2/2 ✓)';
+            } else if (v === 1) {
+              expVotesBadge = ' (1/2)';
+              unverifiedExp = true;
+            }
+          }
+          const partial = filled && (unverifiedExp || (this.acc.confidence > 0 && this.acc.confidence < Number(State.settings.confThreshold || 85) && f.key === 'expiry'));
           const cls = partial ? 'partial' : filled ? 'captured' : 'missing-active';
           return `
             <div class="chip-light ${cls}">
               <span class="lamp"></span>
               <div class="chip-info">
-                <div class="chip-label">${f.label}</div>
+                <div class="chip-label">${f.label}${expVotesBadge}</div>
                 <div class="chip-val">${filled ? esc(rawVal) : 'ناقص...'}</div>
               </div>
             </div>`;
@@ -2357,9 +2452,33 @@
         document.getElementById('acc-progress').style.width = `${pct}%`;
         document.getElementById('hud-progress-pill').textContent = `${doneCount} / ${required.length} مكتمل`;
 
+        // Closed Catalog Grounding indicator
+        const catPill = document.getElementById('catalog-match-pill');
+        if (catPill) {
+          if (this.acc.catalogMatch) {
+            const cm = this.acc.catalogMatch;
+            catPill.classList.remove('hidden');
+            catPill.textContent = `🔗 مرتبط بالكتالوج (${cm.via} ${cm.score}%): ${cm.name}${cm.sysQty !== null ? ` • رصيد السيستم: ${cm.sysQty}` : ''}`;
+          } else {
+            catPill.classList.add('hidden');
+          }
+        }
+        // Live Deterministic Validation & Anomaly Warnings
+        const alertBox = document.getElementById('validation-alert-box');
+        if (alertBox) {
+          const flags = ValidationEngine.validate(this.acc, this.acc.catalogMatch ? this.acc.catalogMatch.sysQty : null);
+          this.acc.validationFlags = flags;
+          if (flags.length) {
+            alertBox.classList.remove('hidden');
+            alertBox.innerHTML = flags.map((fl) => `<div>⚠️ ${esc(fl)}</div>`).join('');
+          } else {
+            alertBox.classList.add('hidden');
+          }
+        }
+
         const confEl = document.getElementById('acc-confidence');
         if (this.acc.confidence > 0) {
-          const ok = this.acc.confidence >= Number(State.settings.confThreshold || 85);
+          const ok = this.acc.confidence >= Number(State.settings.confThreshold || 85) && !(this.acc.validationFlags?.length);
           confEl.className = `badge ${ok ? 'badge-green' : 'badge-amber'} tabular`;
           confEl.textContent = `ثقة: ${this.acc.confidence}%`;
         } else {
@@ -2367,6 +2486,57 @@
           confEl.textContent = 'ثقة: —';
         }
         return { doneCount, total: required.length };
+      },
+
+      measureImageQuality(canvas) {
+        const w = 120, h = 90;
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(canvas, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        const gray = new Float32Array(w * h);
+        let sum = 0;
+        for (let i = 0; i < w * h; i++) {
+          const g = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+          gray[i] = g; sum += g;
+        }
+        const brightness = sum / (w * h);
+        // Laplacian variance estimate for sharpness / blur detection
+        let lapSum = 0, lapSq = 0, count = 0;
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const idx = y * w + x;
+            const lap = gray[idx - 1] + gray[idx + 1] + gray[idx - w] + gray[idx + w] - 4 * gray[idx];
+            lapSum += lap; lapSq += lap * lap; count++;
+          }
+        }
+        const mean = lapSum / count;
+        const sharpness = (lapSq / count) - mean * mean;
+        return { brightness: Math.round(brightness), sharpness: Math.round(sharpness) };
+      },
+
+      applyExpiryContrastFilter(canvas) {
+        const ctx = canvas.getContext('2d');
+        const w = canvas.width, h = canvas.height;
+        const img = ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        let minG = 255, maxG = 0;
+        const gray = new Uint8ClampedArray(w * h);
+        for (let i = 0; i < w * h; i++) {
+          const g = Math.round(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
+          gray[i] = g;
+          if (g < minG) minG = g;
+          if (g > maxG) maxG = g;
+        }
+        const span = Math.max(1, maxG - minG);
+        for (let i = 0; i < w * h; i++) {
+          // Contrast stretch + mild gamma pop for embossed inkless stamps
+          let v = ((gray[i] - minG) / span) * 255;
+          v = Math.max(0, Math.min(255, (v - 128) * 1.45 + 128));
+          d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
+        }
+        ctx.putImageData(img, 0, 0);
       },
 
       syncToInputs() {
@@ -2418,7 +2588,8 @@
         this.acc = {
           tradeName: '', activeIngredient: '', strength: '', dosageForm: '',
           packSize: '', expiry: '', quantity: 0, barcode: '',
-          category: 'أدوية', shelf: document.getElementById('acc-shelf')?.value.trim() || '', confidence: 0, thumb: ''
+          category: 'أدوية', shelf: document.getElementById('acc-shelf')?.value.trim() || '', confidence: 0, thumb: '',
+          expiryVotes: {}, expiryVerified: false, auditSource: '', catalogMatch: null, validationFlags: []
         };
         this.syncToInputs();
         this.setFrameState('');
@@ -2601,6 +2772,10 @@
           category: this.acc.category || 'أدوية',
           shelf: document.getElementById('acc-shelf')?.value.trim() || this.acc.shelf || '',
           confidence: this.acc.confidence || (manual ? 95 : 80),
+          auditSource: this.acc.auditSource || (manual ? 'يدوي' : 'AI قراءة واحدة'),
+          expiryVerified: Boolean(this.acc.expiryVerified || manual),
+          sysQty: this.acc.catalogMatch ? this.acc.catalogMatch.sysQty : null,
+          validationFlags: ValidationEngine.validate({ ...this.acc, quantity: qty }, this.acc.catalogMatch ? this.acc.catalogMatch.sysQty : null),
           thumb: (this.acc.thumb && this.acc.thumb.startsWith('data:image/')) ? this.acc.thumb : '',
           notes: '',
           createdAt: new Date().toISOString()
@@ -2757,6 +2932,15 @@
         if (fromAuto) {
           const sig = this.frameSignature(canvas);
           if (this.isSameFrame(sig)) return; // Skip identical frame to save free quota!
+          const q = this.measureImageQuality(canvas);
+          if (q.brightness < 28) {
+            this.setTicker('💡 الإضاءة ضعيفة جداً — شغّل الفلاش 🔦', 'missing');
+            return;
+          }
+          if (q.sharpness < 18) {
+            this.setTicker('✋ الصورة مهزوزة — ثبّت إيدك ثانية للالتقاط الواضح', 'missing');
+            return;
+          }
           this.lastFrameSig = sig;
         }
 
@@ -2778,8 +2962,11 @@
 
         // 2) Fast 2-step mode: if tradeName is already known and only expiry is missing, send lightweight expiry-only request!
         const mode = (this.acc.tradeName && !this.acc.expiry) ? 'expiry' : 'full';
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
         const thumb = this.makeThumb(canvas);
+        if (mode === 'expiry' && document.getElementById('opt-embossed')?.checked) {
+          this.applyExpiryContrastFilter(canvas);
+        }
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
         if (!AIEngine.hasAnyCloudProvider()) {
           this.setTicker('⚠️ لم يتم ضبط مفتاح AI سحابي — اذهب للإعدادات (أو جرّب المحاكاة الحية)', 'missing');
           if (!fromAuto) toast('أضف مفتاح OpenRouter أو Groq أو رابط Cloudflare Worker في الإعدادات', 'warning');
@@ -3069,7 +3256,14 @@
         setMap('map-barcode', true, ['باركود', 'barcode', 'ean', 'دولي']);
         setMap('map-code', true, ['كود', 'code', 'id']);
         setMap('map-price', true, ['سعر', 'price', 'cost', 'تكلفة']);
-        toast('تم تحميل الشيت — راجع ربط الأعمدة ثم اضغط تشغيل المطابقة', 'success');
+        Catalog.build(
+          rows,
+          document.getElementById('map-name').value,
+          document.getElementById('map-qty').value,
+          document.getElementById('map-barcode').value,
+          document.getElementById('map-price').value
+        );
+        toast(`تم تحميل الشيت وتفعيل الكتالوج المغلق (${Catalog.entries.length} صنف)!`, 'success');
       },
 
       run() {
@@ -3542,12 +3736,13 @@
 
         const filtered = State.items.filter((it) => {
           if (cat !== 'all' && it.category !== cat) return false;
+          if (st === 'exceptions' && !itemNeedsReview(it)) return false;
           if (st === 'confirmed' && itemNeedsReview(it)) return false;
           if (st === 'review' && !itemNeedsReview(it)) return false;
           if (st === 'near' && expiryStatus(it.expiry) !== 'near') return false;
           if (st === 'expired' && expiryStatus(it.expiry) !== 'expired') return false;
           if (q) {
-            const hay = `${it.tradeName} ${it.activeIngredient} ${it.strength} ${it.barcode} ${it.dosageForm} ${it.notes}`.toLowerCase();
+            const hay = `${it.tradeName} ${it.activeIngredient} ${it.strength} ${it.barcode} ${it.dosageForm} ${it.shelf || ''} ${it.notes}`.toLowerCase();
             if (!hay.includes(q)) return false;
           }
           return true;
@@ -3632,6 +3827,18 @@
         it.quantity = Math.max(0, Number(it.quantity || 0) + delta);
         saveStorage();
         this.refreshAll();
+      },
+
+      approveItem(id) {
+        const it = State.items.find((x) => x.id === id);
+        if (!it) return;
+        it.expiryVerified = true;
+        it.validationFlags = [];
+        it.confidence = 100;
+        it.auditSource = 'معتمد يدوياً';
+        saveStorage();
+        this.refreshAll();
+        toast(`تم اعتماد الصنف: ${it.tradeName} ✓`, 'success');
       },
 
       deleteItem(id) {
